@@ -262,7 +262,16 @@ def _verify_jwt_signature(token, jwt_issuer, decode_symmetric_token):
         # .. custom_attribute_name: jwt_auth_verification_failed
         # .. custom_attribute_description: True if the JWT token verification failed.
         set_custom_attribute('jwt_auth_verification_failed', True)
-        logger.exception('Token verification failed.')
+        if asymmetric_keys:
+            logger.exception('Token verification failed.')
+        else:
+            # The asymmetric-only pass above was rejected for having no keys, and
+            # that error was discarded. Name the setting here, otherwise the log
+            # only shows why the symmetric key did not verify the token.
+            logger.exception(
+                'Token verification failed. JWT_PUBLIC_SIGNING_JWK_SET is not set, '
+                'so no asymmetric keys were tried.'
+            )
         exc_info = sys.exc_info()
         raise jwt.InvalidTokenError(exc_info[2]) from token_error
 
@@ -283,7 +292,8 @@ def verify_jwk_signature_using_keyset(token, key_set, aud=None, iss=None, verify
             the verification to succeed.
         verify_signature (bool): Whether to verify the JWT's digital signature.
             Set to False if you want to skip signature verification
-            (e.g., if the JWT is already pre-verified).
+            (e.g., if the JWT is already pre-verified). An empty key_set is
+            rejected either way.
         verify_exp (bool): Whether to verify the JWT's expiration time ("exp" claim).
             Set to False if you want to skip expiration time verification.
 
@@ -291,8 +301,11 @@ def verify_jwk_signature_using_keyset(token, key_set, aud=None, iss=None, verify
         data (dict): Decoded JWT.
 
     Raises:
-        ValueError: If the token is not a valid JWT or if the key_set is empty
-            or improperly formatted.
+        jwt.InvalidTokenError: If the key set is empty, since an empty key
+            set cannot verify a signature and must not be treated as a
+            successful verification.
+        ValueError: If the token is not a valid JWT, or the key_set is
+            improperly formatted.
         jwt.ExpiredSignatureError: If the JWT has expired and verify_exp
             is set to True.
         jwt.InvalidIssuerError: If the "iss" claim does not match the expected
@@ -308,6 +321,13 @@ def verify_jwk_signature_using_keyset(token, key_set, aud=None, iss=None, verify
         'verify_iss': bool(iss)
     }
     data = None
+
+    # An empty key set must not verify. With no keys the loop below runs zero
+    # times, leaves data as None, and raises nothing, and callers read a
+    # non-exception as a verified signature. Reject instead, so that a missing
+    # JWT_PUBLIC_SIGNING_JWK_SET cannot become an accept-any-signature path.
+    if not key_set:
+        raise jwt.InvalidTokenError('Cannot verify a JWT signature with an empty key set.')
 
     for i in range(0, len(key_set)):
         try:

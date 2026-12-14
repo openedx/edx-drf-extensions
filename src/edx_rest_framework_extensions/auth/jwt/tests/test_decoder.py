@@ -4,6 +4,7 @@ from unittest import mock
 
 import ddt
 import jwt
+import pytest
 from django.conf import settings
 from django.test import TestCase, override_settings
 
@@ -14,6 +15,7 @@ from edx_rest_framework_extensions.auth.jwt.decoder import (
     get_asymmetric_only_jwt_decode_handler,
     jwt_decode_handler,
     unsafe_jwt_decode_handler,
+    verify_jwk_signature_using_keyset,
 )
 from edx_rest_framework_extensions.auth.jwt.tests.utils import (
     generate_asymmetric_jwt_token,
@@ -199,6 +201,63 @@ class JWTDecodeHandlerTests(TestCase):
         """
         token = generate_asymmetric_jwt_token(self.payload)
         self.assertEqual(get_asymmetric_only_jwt_decode_handler(token), self.payload)
+
+    @ddt.data(
+        exclude_from_jwt_auth_setting('JWT_PUBLIC_SIGNING_JWK_SET'),
+        update_jwt_auth_setting({'JWT_PUBLIC_SIGNING_JWK_SET': None}),
+        update_jwt_auth_setting({'JWT_PUBLIC_SIGNING_JWK_SET': ''}),
+    )
+    def test_empty_asymmetric_keyset_rejects_forged_token(self, jwt_auth):
+        """
+        Regression for the fail-open signature check: with JWT_PUBLIC_SIGNING_JWK_SET
+        unset the asymmetric key set is empty, and verifying against an empty key set
+        must raise rather than return. A token signed with a key the service does not
+        hold is rejected through both the default and the asymmetric-only handlers.
+
+        Unset means the key is missing, None (the openedx-platform default) or empty.
+        """
+        forged = generate_jwt_token(self.payload, 'a-key-the-service-does-not-have')
+        with override_settings(JWT_AUTH=jwt_auth):
+            with pytest.raises(jwt.InvalidTokenError):
+                jwt_decode_handler(forged)
+            with pytest.raises(jwt.InvalidTokenError):
+                get_asymmetric_only_jwt_decode_handler(forged)
+
+    def test_failure_log_names_unset_asymmetric_keyset(self):
+        """
+        With JWT_PUBLIC_SIGNING_JWK_SET unset, the failure log names the setting,
+        so an operator whose tokens stop verifying can see what to configure.
+        """
+        asymmetric_token = generate_asymmetric_jwt_token(self.payload)
+        with override_settings(JWT_AUTH=exclude_from_jwt_auth_setting('JWT_PUBLIC_SIGNING_JWK_SET')):
+            with mock.patch('edx_rest_framework_extensions.auth.jwt.decoder.logger') as patched_log:
+                with pytest.raises(jwt.InvalidTokenError):
+                    jwt_decode_handler(asymmetric_token)
+
+        patched_log.exception.assert_any_call(
+            'Token verification failed. JWT_PUBLIC_SIGNING_JWK_SET is not set, '
+            'so no asymmetric keys were tried.'
+        )
+
+    @ddt.data(True, False)
+    def test_verify_jwk_signature_using_keyset_rejects_empty_keyset(self, verify_signature):
+        """
+        An empty key set must raise rather than return, whether or not the
+        signature is being verified, so it cannot be read as a successful
+        verification and the function never returns without a decoded token.
+        """
+        with pytest.raises(jwt.InvalidTokenError):
+            verify_jwk_signature_using_keyset(self.jwt, [], verify_signature=verify_signature)
+
+    def test_symmetric_decode_unaffected_by_empty_asymmetric_keyset(self):
+        """
+        With JWT_PUBLIC_SIGNING_JWK_SET unset, a token correctly signed with the
+        symmetric secret still decodes, so failing closed on the empty asymmetric key
+        set does not break symmetric-only deployments.
+        """
+        token = generate_jwt_token(self.payload)
+        with override_settings(JWT_AUTH=exclude_from_jwt_auth_setting('JWT_PUBLIC_SIGNING_JWK_SET')):
+            self.assertEqual(jwt_decode_handler(token), self.payload)
 
     @mock.patch('edx_rest_framework_extensions.auth.jwt.decoder.set_custom_attribute')
     def test_keyset_size_and_other_monitoring(self, mock_set_custom_attribute):
