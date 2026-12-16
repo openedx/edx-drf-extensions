@@ -12,6 +12,16 @@ Change Log
 Unreleased
 ----------
 
+[10.6.1] - 2026-12-16
+---------------------
+
+Security
+~~~~~~~~
+* JWT signature verification now fails closed when no verification keys are
+  configured. Before, a JWT was accepted without its signature being checked
+  when ``JWT_PUBLIC_SIGNING_JWK_SET`` was unset.
+  See https://github.com/openedx/edx-drf-extensions/security/advisories/GHSA-ccr4-673q-996c
+
 [10.6.0] - 2025-04-04
 ---------------------
 * Added Support for ``django 5.2``.
